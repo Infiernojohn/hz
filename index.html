@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Escudo 2e</title>
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black">
+    <style>
+        body { background: #050505; color: #d0d0d0; font-family: sans-serif; display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 100vh; margin: 0; padding: 20px; text-align: center; }
+        .card { width: 100%; max-width: 400px; background: #111; padding: 30px; border-radius: 30px; border: 1px solid #222; position: relative; overflow: hidden; }
+        .display { font-size: 2rem; font-weight: bold; color: #bb86fc; margin-bottom: 30px; z-index: 2; position: relative; }
+        input[type=range] { width: 100%; height: 50px; accent-color: #03dac6; }
+        button { width: 100%; padding: 20px; font-size: 1.2rem; border-radius: 15px; border: none; margin-top: 15px; font-weight: bold; z-index: 2; position: relative; }
+        #playBtn { background: #03dac6; color: #000; }
+        #soporBtn { background: #1a1a1a; color: #bb86fc; border: 1px solid #333; margin-top: 30px; }
+        label { display: block; margin-top: 15px; color: #666; text-transform: uppercase; font-size: 0.8rem; }
+        /* Indicador visual de que está funcionando */
+        .pulse { position: absolute; top: 10px; right: 10px; width: 10px; height: 10px; background: #03dac6; border-radius: 50%; display: none; box-shadow: 0 0 10px #03dac6; }
+    </style>
+</head>
+<body>
+
+<div class="card">
+    <div id="led" class="pulse"></div>
+    <div class="display" id="label">10 Hz (Alpha)</div>
+    
+    <label>Frecuencia Base: <span id="bVal">200</span>Hz</label>
+    <input type="range" id="base" min="100" max="400" value="200">
+
+    <label>Binaural: <span id="dVal">10</span>Hz</label>
+    <input type="range" id="diff" min="1" max="30" value="10">
+
+    <label>Sopor: <span id="tVal">20</span> min</label>
+    <input type="range" id="timer" min="1" max="60" value="20">
+
+    <button id="playBtn">INICIAR ESCUDO</button>
+    <button id="soporBtn">MODO SOPOR</button>
+</div>
+
+<script>
+    let ctx, oL, oR, master, noise;
+    let playing = false;
+
+    function start() {
+        ctx = new (window.AudioContext || window.webkitAudioContext)();
+        oL = ctx.createOscillator();
+        oR = ctx.createOscillator();
+        const pL = ctx.createStereoPanner ? ctx.createStereoPanner() : ctx.createPanner();
+        const pR = ctx.createStereoPanner ? ctx.createStereoPanner() : ctx.createPanner();
+        
+        if (pL.pan) { pL.pan.value = -1; pR.pan.value = 1; } 
+
+        master = ctx.createGain();
+        master.gain.setValueAtTime(0.5, ctx.currentTime);
+
+        // Ruido marrón de fondo (ancla)
+        const bufferSize = 2 * ctx.sampleRate;
+        const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+        const data = buffer.getChannelData(0);
+        let lastOut = 0;
+        for (let i = 0; i < bufferSize; i++) {
+            let white = Math.random() * 2 - 1;
+            data[i] = (lastOut + (0.02 * white)) / 1.02;
+            lastOut = data[i];
+            data[i] *= 3.5;
+        }
+        noise = ctx.createBufferSource();
+        noise.buffer = buffer; noise.loop = true;
+        const nGain = ctx.createGain();
+        nGain.gain.value = 0.005;
+        noise.connect(nGain).connect(ctx.destination);
+        noise.start();
+
+        oL.connect(pL).connect(master);
+        oR.connect(pR).connect(master);
+        master.connect(ctx.destination);
+        
+        oL.start(); oR.start();
+        update();
+    }
+
+    function update() {
+        const b = parseFloat(document.getElementById('base').value);
+        const d = parseFloat(document.getElementById('diff').value);
+        if (oL && ctx) {
+            oL.frequency.setTargetAtTime(b, ctx.currentTime, 0.1);
+            oR.frequency.setTargetAtTime(b + d, ctx.currentTime, 0.1);
+        }
+        document.getElementById('bVal').innerText = b;
+        document.getElementById('dVal').innerText = d;
+        let type = d < 4 ? "Delta" : d < 8 ? "Theta" : d < 14 ? "Alpha" : "Beta";
+        document.getElementById('label').innerText = `${d} Hz (${type})`;
+    }
+
+    document.getElementById('playBtn').onclick = () => {
+        if (!playing) {
+            if (!ctx) start(); else ctx.resume();
+            // Resetear volumen al reanudar
+            if (master) {
+                master.gain.cancelScheduledValues(ctx.currentTime);
+                master.gain.setTargetAtTime(0.5, ctx.currentTime, 0.1);
+            }
+            document.getElementById('playBtn').innerText = "DETENER";
+            document.getElementById('led').style.display = "block";
+            playing = true;
+        } else {
+            ctx.suspend();
+            document.getElementById('playBtn').innerText = "REANUDAR";
+            document.getElementById('led').style.display = "none";
+            playing = false;
+        }
+    };
+
+    document.getElementById('soporBtn').onclick = () => {
+        if (!playing) {
+            alert("Inicia el escudo primero");
+            return;
+        }
+        const m = parseFloat(document.getElementById('timer').value);
+        const seconds = m * 60;
+        
+        // Lógica de Sopor corregida
+        master.gain.cancelScheduledValues(ctx.currentTime);
+        master.gain.setValueAtTime(master.gain.value, ctx.currentTime);
+        // Bajada exponencial hacia casi 0 (0.001) para que el motor no se apague del todo
+        master.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + seconds);
+        
+        alert(`Sopor: El volumen llegará a cero en ${m} minutos.`);
+    };
+
+    document.getElementById('base').oninput = update;
+    document.getElementById('diff').oninput = update;
+    document.getElementById('timer').oninput = (e) => document.getElementById('tVal').innerText = e.target.value;
+</script>
+</body>
+</html>
